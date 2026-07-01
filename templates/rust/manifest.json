@@ -1,0 +1,6 @@
+{
+  "name": "rust-axum",
+  "language": "rust",
+  "version": "1.0.0",
+  "description": "Rust Axum microservice template with health checks and structured logging"
+}

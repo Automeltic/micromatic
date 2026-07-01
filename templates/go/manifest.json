@@ -1,0 +1,6 @@
+{
+  "name": "go-gin",
+  "language": "go",
+  "version": "1.0.0",
+  "description": "Go Gin microservice template with health checks and structured logging"
+}

@@ -1,0 +1,169 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
+)
+
+var (
+	httpRequestsTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "http_requests_total",
+			Help: "Total number of HTTP requests",
+		},
+		[]string{"method", "path", "status"},
+	)
+
+	httpRequestDuration = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "http_request_duration_seconds",
+			Help:    "HTTP request duration in seconds",
+			Buckets: prometheus.DefBuckets,
+		},
+		[]string{"method", "path", "status"},
+	)
+
+	activeConnections = prometheus.NewGauge(
+		prometheus.GaugeOpts{
+			Name: "active_connections",
+			Help: "Number of active connections",
+		},
+	)
+
+	startTime = time.Now()
+)
+
+func init() {
+	prometheus.MustRegister(httpRequestsTotal, httpRequestDuration, activeConnections)
+	zerolog.TimeFieldFormat = zerolog.TimeFormatUnix
+}
+
+type HealthResponse struct {
+	Status    string `json:"status"`
+	Service   string `json:"service"`
+	Timestamp string `json:"timestamp"`
+	Uptime    string `json:"uptime"`
+	Version   string `json:"version"`
+}
+
+func main() {
+	godotenv.Load()
+
+	serviceName := getEnv("SERVICE_NAME", "{{serviceName}}")
+	port := getEnv("PORT", "{{port}}")
+	logLevel := getEnv("LOG_LEVEL", "info")
+
+	zl, err := zerolog.ParseLevel(logLevel)
+	if err != nil {
+		zl = zerolog.InfoLevel
+	}
+	zerolog.SetGlobalLevel(zl)
+
+	log.Info().Str("service", serviceName).Msg("Starting service")
+
+	gin.SetMode(gin.ReleaseMode)
+	router := gin.New()
+	router.Use(gin.Recovery())
+	router.Use(requestLogger())
+
+	router.GET("{{healthCheckPath}}", healthCheck(serviceName))
+	router.GET("/metrics", gin.WrapH(promhttp.Handler()))
+
+	router.GET("/", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{
+			"service":  serviceName,
+			"version":  "1.0.0",
+			"message":  "Welcome to {{pascalServiceName}}",
+		})
+	})
+
+	router.GET("/api/{{kebabServiceName}}", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{
+			"service":   serviceName,
+			"data": gin.H{
+				"id":        1,
+				"name":      "Sample",
+				"timestamp": time.Now().Format(time.RFC3339),
+			},
+		})
+	})
+
+	router.POST("/api/{{kebabServiceName}}", func(c *gin.Context) {
+		var body map[string]interface{}
+		c.BindJSON(&body)
+		log.Info().Interface("body", body).Msg("Received POST request")
+		c.JSON(http.StatusCreated, gin.H{
+			"service":  serviceName,
+			"created":  true,
+			"data":     body,
+		})
+	})
+
+	go func() {
+		addr := fmt.Sprintf(":%s", port)
+		log.Info().Str("address", addr).Msg("Server starting")
+		if err := router.Run(addr); err != nil {
+			log.Fatal().Err(err).Msg("Server failed to start")
+		}
+	}()
+
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	<-quit
+
+	log.Info().Msg("Shutting down server...")
+}
+
+func healthCheck(serviceName string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.JSON(http.StatusOK, HealthResponse{
+			Status:    "healthy",
+			Service:   serviceName,
+			Timestamp: time.Now().Format(time.RFC3339),
+			Uptime:    time.Since(startTime).String(),
+			Version:   "1.0.0",
+		})
+	}
+}
+
+func requestLogger() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		start := time.Now()
+		path := c.Request.URL.Path
+
+		activeConnections.Inc()
+		defer activeConnections.Dec()
+
+		c.Next()
+
+		duration := time.Since(start)
+		status := fmt.Sprintf("%d", c.Writer.Status())
+
+		httpRequestsTotal.WithLabelValues(c.Request.Method, path, status).Inc()
+		httpRequestDuration.WithLabelValues(c.Request.Method, path, status).Observe(duration.Seconds())
+
+		log.Info().
+			Str("method", c.Request.Method).
+			Str("path", path).
+			Int("status", c.Writer.Status()).
+			Dur("duration", duration).
+			Msg("Request processed")
+	}
+}
+
+func getEnv(key, defaultValue string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return defaultValue
+}

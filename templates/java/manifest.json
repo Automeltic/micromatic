@@ -1,0 +1,6 @@
+{
+  "name": "java-springboot",
+  "language": "java",
+  "version": "1.0.0",
+  "description": "Java Spring Boot microservice template with health checks and structured logging"
+}

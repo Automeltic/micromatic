@@ -1,0 +1,154 @@
+import os
+from contextlib import asynccontextmanager
+from datetime import datetime
+from typing import Any, Dict
+
+import structlog
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse
+from prometheus_client import Counter, Histogram, Gauge, generate_latest, CONTENT_TYPE_LATEST
+from dotenv import load_dotenv
+
+load_dotenv()
+
+service_name = os.getenv("SERVICE_NAME", "{{serviceName}}")
+port = int(os.getenv("PORT", "{{port}}"))
+log_level = os.getenv("LOG_LEVEL", "INFO")
+
+structlog.configure(
+    wrapper_class=structlog.make_filtering_bound_logger(
+        getattr(structlog.stdlib, log_level.upper(), structlog.stdlib.INFO)
+    ),
+)
+
+log = structlog.get_logger()
+
+http_requests_total = Counter(
+    "http_requests_total",
+    "Total number of HTTP requests",
+    ["method", "path", "status"]
+)
+
+http_request_duration = Histogram(
+    "http_request_duration_seconds",
+    "HTTP request duration in seconds",
+    ["method", "path", "status"]
+)
+
+active_connections = Gauge(
+    "active_connections",
+    "Number of active connections"
+)
+
+start_time = datetime.now()
+request_count = 0
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    log.info("service_starting", service=service_name, port=port)
+    yield
+    log.info("service_stopping", service=service_name)
+
+
+app = FastAPI(
+    title="{{pascalServiceName}}",
+    version="1.0.0",
+    lifespan=lifespan
+)
+
+
+@app.middleware("http")
+async def metrics_middleware(request: Request, call_next):
+    global request_count
+    start = datetime.now()
+    path = request.url.path
+    method = request.method
+
+    active_connections.inc()
+    request_count += 1
+
+    response = await call_next(request)
+
+    duration = (datetime.now() - start).total_seconds()
+    status = str(response.status_code)
+
+    http_requests_total.labels(method=method, path=path, status=status).inc()
+    http_request_duration.labels(method=method, path=path, status=status).observe(duration)
+    active_connections.dec()
+
+    log.info(
+        "request_processed",
+        method=method,
+        path=path,
+        status=response.status_code,
+        duration=duration
+    )
+
+    return response
+
+
+@app.get("{{healthCheckPath}}")
+async def health_check():
+    uptime = (datetime.now() - start_time).total_seconds()
+    return {
+        "status": "healthy",
+        "service": service_name,
+        "timestamp": datetime.now().isoformat(),
+        "uptime": uptime,
+        "version": "1.0.0"
+    }
+
+
+@app.get("/metrics")
+async def metrics():
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
+@app.get("/")
+async def root():
+    return {
+        "service": service_name,
+        "version": "1.0.0",
+        "message": "Welcome to {{pascalServiceName}}"
+    }
+
+
+@app.get("/api/{{kebabServiceName}}")
+async def get_item():
+    return {
+        "service": service_name,
+        "data": {
+            "id": 1,
+            "name": "Sample",
+            "timestamp": datetime.now().isoformat()
+        }
+    }
+
+
+@app.post("/api/{{kebabServiceName}}")
+async def create_item(request: Request):
+    body = await request.json()
+    log.info("received_post_request", body=body)
+    return {
+        "service": service_name,
+        "created": True,
+        "data": body
+    }
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    log.error("request_error", error=str(exc))
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error": "Internal Server Error",
+            "message": str(exc) if os.getenv("NODE_ENV") == "development" else None
+        }
+    )
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=port)

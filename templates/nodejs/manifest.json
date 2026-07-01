@@ -1,0 +1,6 @@
+{
+  "name": "nodejs-express",
+  "language": "nodejs",
+  "version": "1.0.0",
+  "description": "Node.js Express microservice template with health checks and structured logging"
+}

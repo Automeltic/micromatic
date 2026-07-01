@@ -1,0 +1,149 @@
+package com.micromatic;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.actuate.health.Health;
+import org.springframework.boot.actuate.health.HealthIndicator;
+import org.springframework.boot.actuate.metrics.Metric;
+import org.springframework.stereotype.Component;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.HttpStatus;
+
+import java.time.Instant;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.concurrent.atomic.AtomicLong;
+
+@SpringBootApplication
+public class Application {
+
+    public static void main(String[] args) {
+        SpringApplication.run(Application.class, args);
+    }
+
+}
+
+@Component
+class HealthEndpoint implements HealthIndicator {
+
+    @Override
+    public Health health() {
+        return Health.up()
+                .withDetail("service", System.getenv().getOrDefault("SERVICE_NAME", "{{serviceName}}"))
+                .withDetail("timestamp", Instant.now().toString())
+                .build();
+    }
+}
+
+class DataResponse {
+    private String service;
+    private Object data;
+    private String timestamp;
+    private boolean created;
+
+    public DataResponse() {}
+
+    public DataResponse(String service, Object data, boolean created) {
+        this.service = service;
+        this.data = data;
+        this.created = created;
+        this.timestamp = Instant.now().toString();
+    }
+
+    public String getService() { return service; }
+    public void setService(String service) { this.service = service; }
+    public Object getData() { return data; }
+    public void setData(Object data) { this.data = data; }
+    public String getTimestamp() { return timestamp; }
+    public void setTimestamp(String timestamp) { this.timestamp = timestamp; }
+    public boolean isCreated() { return created; }
+    public void setCreated(boolean created) { this.created = created; }
+}
+
+class WelcomeResponse {
+    private String service;
+    private String version;
+    private String message;
+
+    public WelcomeResponse(String service, String version, String message) {
+        this.service = service;
+        this.version = version;
+        this.message = message;
+    }
+
+    public String getService() { return service; }
+    public void setService(String service) { this.service = service; }
+    public String getVersion() { return version; }
+    public void setVersion(String version) { this.version = version; }
+    public String getMessage() { return message; }
+    public void setMessage(String message) { this.message = message; }
+}
+
+class HealthResponse {
+    private String status;
+    private String service;
+    private String timestamp;
+    private String uptime;
+    private String version;
+
+    public HealthResponse() {}
+
+    public HealthResponse(String status, String service, String timestamp, String uptime, String version) {
+        this.status = status;
+        this.service = service;
+        this.timestamp = timestamp;
+        this.uptime = uptime;
+        this.version = version;
+    }
+
+    public String getStatus() { return status; }
+    public void setStatus(String status) { this.status = status; }
+    public String getService() { return service; }
+    public void setService(String service) { this.service = service; }
+    public String getTimestamp() { return timestamp; }
+    public void setTimestamp(String timestamp) { this.timestamp = timestamp; }
+    public String getUptime() { return uptime; }
+    public void setUptime(String uptime) { this.uptime = uptime; }
+    public String getVersion() { return version; }
+    public void setVersion(String version) { this.version = version; }
+}
+
+@RestController
+@RequestMapping("/")
+class Controller {
+
+    private static final String SERVICE_NAME = System.getenv().getOrDefault("SERVICE_NAME", "{{serviceName}}");
+    private static final long START_TIME = System.currentTimeMillis();
+
+    @GetMapping
+    public ResponseEntity<WelcomeResponse> root() {
+        return ResponseEntity.ok(new WelcomeResponse(SERVICE_NAME, "1.0.0", "Welcome to {{pascalServiceName}}"));
+    }
+
+    @GetMapping("{{healthCheckPath}}")
+    public ResponseEntity<HealthResponse> health() {
+        long uptime = System.currentTimeMillis() - START_TIME;
+        return ResponseEntity.ok(new HealthResponse(
+            "healthy",
+            SERVICE_NAME,
+            Instant.now().toString(),
+            String.valueOf(uptime),
+            "1.0.0"
+        ));
+    }
+
+    @GetMapping("/api/{{kebabServiceName}}")
+    public ResponseEntity<DataResponse> getItem() {
+        Map<String, Object> data = new HashMap<>();
+        data.put("id", 1);
+        data.put("name", "Sample");
+        data.put("timestamp", Instant.now().toString());
+        return ResponseEntity.ok(new DataResponse(SERVICE_NAME, data, false));
+    }
+
+    @PostMapping("/api/{{kebabServiceName}}")
+    public ResponseEntity<DataResponse> createItem(@RequestBody Map<String, Object> body) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(new DataResponse(SERVICE_NAME, body, true));
+    }
+}

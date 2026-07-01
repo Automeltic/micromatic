@@ -1,0 +1,136 @@
+import express, { Express, Request, Response, NextFunction } from 'express';
+import pino from 'pino';
+import pinoHttp from 'pino-http';
+import { register, Counter, Histogram, Gauge } from 'prom-client';
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+const logger = pino({
+  level: process.env.LOG_LEVEL || 'info',
+  transport: process.env.NODE_ENV !== 'production' ? {
+    target: 'pino-pretty',
+    options: { colorize: true }
+  } : undefined
+});
+
+const app: Express = express();
+const SERVICE_NAME = process.env.SERVICE_NAME || '{{serviceName}}';
+const PORT = parseInt(process.env.PORT || '{{port}}', 10);
+const METRICS_PORT = parseInt(process.env.METRICS_PORT || '{{metricsPort}}', 10);
+
+const httpRequestsTotal = new Counter({
+  name: 'http_requests_total',
+  help: 'Total number of HTTP requests',
+  labelNames: ['method', 'path', 'status']
+});
+
+const httpRequestDuration = new Histogram({
+  name: 'http_request_duration_seconds',
+  help: 'HTTP request duration in seconds',
+  labelNames: ['method', 'path', 'status'],
+  buckets: [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5]
+});
+
+const activeConnections = new Gauge({
+  name: 'active_connections',
+  help: 'Number of active connections'
+});
+
+app.use(pinoHttp({ logger }));
+app.use(express.json());
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  activeConnections.inc();
+  res.on('finish', () => {
+    activeConnections.dec();
+    httpRequestsTotal.inc({
+      method: req.method,
+      path: req.path,
+      status: res.statusCode.toString()
+    });
+  });
+  next();
+});
+
+app.get('{{healthCheckPath}}', (req: Request, res: Response) => {
+  const health = {
+    status: 'healthy',
+    service: SERVICE_NAME,
+    timestamp: new Date().toISOString(),
+    uptime: process.uptime(),
+    version: '1.0.0'
+  };
+  res.json(health);
+});
+
+app.get('/metrics', async (req: Request, res: Response) => {
+  try {
+    res.set('Content-Type', register.contentType);
+    res.end(await register.metrics());
+  } catch (error) {
+    res.status(500).end();
+  }
+});
+
+app.get('/', (req: Request, res: Response) => {
+  res.json({
+    service: SERVICE_NAME,
+    version: '1.0.0',
+    message: 'Welcome to {{pascalServiceName}}'
+  });
+});
+
+app.get('/api/{{kebabServiceName}}', (req: Request, res: Response) => {
+  res.json({
+    service: SERVICE_NAME,
+    data: {
+      id: 1,
+      name: 'Sample',
+      timestamp: new Date().toISOString()
+    }
+  });
+});
+
+app.post('/api/{{kebabServiceName}}', (req: Request, res: Response) => {
+  logger.info({ body: req.body }, 'Received POST request');
+  res.status(201).json({
+    service: SERVICE_NAME,
+    created: true,
+    data: req.body
+  });
+});
+
+app.use((err: Error, req: Request, res: Response, next: NextFunction) => {
+  logger.error({ err }, 'Error handling request');
+  res.status(500).json({
+    error: 'Internal Server Error',
+    message: process.env.NODE_ENV === 'development' ? err.message : undefined
+  });
+});
+
+const metricsApp = express();
+metricsApp.get('/metrics', async (req: Request, res: Response) => {
+  try {
+    res.set('Content-Type', register.contentType);
+    res.end(await register.metrics());
+  } catch (error) {
+    res.status(500).end();
+  }
+});
+
+if (require.main === module) {
+  app.listen(PORT, () => {
+    logger.info(`Service ${SERVICE_NAME} listening on port ${PORT}`);
+    logger.info(`Health check available at http://localhost:${PORT}{{healthCheckPath}}`);
+    logger.info(`Metrics available at http://localhost:${PORT}/metrics`);
+  });
+
+  if (METRICS_PORT && METRICS_PORT !== PORT) {
+    metricsApp.listen(METRICS_PORT, () => {
+      logger.info(`Metrics server listening on port ${METRICS_PORT}`);
+    });
+  }
+}
+
+export { app, logger };

@@ -1,0 +1,6 @@
+{
+  "name": "python-fastapi",
+  "language": "python",
+  "version": "1.0.0",
+  "description": "Python FastAPI microservice template with health checks and structured logging"
+}
